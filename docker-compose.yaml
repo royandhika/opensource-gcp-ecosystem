@@ -1,0 +1,133 @@
+services:
+  gcp-cloudsql:
+    container_name: gcp-cloudsql 
+    image: postgres:14-alpine
+    restart: always 
+    ports: 
+      - "${POSTGRES_PORT}:5432"
+    networks:
+      - gcp-os
+    environment:
+      TZ: ${TZ}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    command: ["postgres", "-c", "wal_level=logical"]
+    
+  gcp-bigtable:
+    container_name: gcp-bigtable
+    image: scylladb/scylla:2025.3
+    restart: always 
+    ports:
+      - "${SCYLLA_PORT}:9042"
+    networks:
+      - gcp-os
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+
+  gcp-pubsub:
+    container_name: gcp-pubsub
+    image: redpandadata/redpanda:v25.3.7
+    restart: always 
+    ports:
+      - "${REDPANDA_PORT}:19092"
+    networks:
+      - gcp-os
+    environment:
+      TZ: ${TZ}
+    command:
+      - redpanda start --smp 1 --memory 1G --reserve-memory 0M --overprovisioned
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://gcp-pubsub:9092,external://localhost:19092
+
+  gcp-cloudstorage:
+    container_name: gcp-cloudstorage
+    image: minio/minio:RELEASE.2025-07-23T15-54-02Z-cpuv1
+    restart: always 
+    ports:
+      - "${MINIO_PORT}:9000"
+      - "${MINIO_PORT_UI}:9001"
+    networks:
+      - gcp-os
+    environment:
+      TZ: ${TZ}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: server /data --console-address ":9001"
+
+  gcp-bigquery:
+    container_name: gcp-bigquery
+    image: clickhouse:26.1.2.11
+    restart: always 
+    ports:
+      - "${CLICKHOUSE_PORT}:8123"
+    networks:
+      - gcp-os
+    environment:
+      TZ: ${TZ}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+
+#   gcp-cloudcomposer:
+#     container_name: gcp-cloudcomposer
+#     image: apache/airflow:slim-3.1.7-python3.13
+#     restart: always
+#     depends_on:
+#       - gcp-cloudsql
+#     volumes:
+#       - ./dags:/opt/airflow/dags
+#       - ./logs:/opt/airflow/logs
+#       - ./plugins:/opt/airflow/plugins
+#     environment:
+#       TZ: ${TZ}
+#       # Menggunakan Postgres lokalmu untuk menyimpan metadata Airflow
+#         #   - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@gcp-cloudsql:5432/${POSTGRES_DB}
+#       AIRFLOW__CORE__EXECUTOR: LocalExecutor
+#       AIRFLOW__CORE__LOAD_EXAMPLES: true
+#       _AIRFLOW_WWW_USER_USERNAME: admin 
+#       _AIRFLOW_WWW_USER_PASSWORD: admin
+#     #   - AIRFLOW__WEBSERVER__SECRET_KEY=gcp_opensource_secret_key
+#     ports:
+#       - "8080:8080"
+#     networks:
+#       - gcp-os
+#     command: standalone
+
+  gcp-cdc:
+    container_name: gcp-cdc
+    image: confluentinc/cp-kafka-connect:7.7.7
+    restart: always
+    depends_on:
+      - gcp-bigtable
+      - gcp-pubsub
+    ports:
+      - "${KAFKA_CONNECT_PORT}:8083"
+    networks:
+      - gcp-os
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: "gcp-pubsub:9092"
+      CONNECT_REST_ADVERTISED_HOST_NAME: gcp-cdc
+      CONNECT_GROUP_ID: "bigtable-cdc-group"
+      CONNECT_CONFIG_STORAGE_TOPIC: "bigtable-cdc-configs"
+      CONNECT_OFFSET_STORAGE_TOPIC: "bigtable-cdc-offsets"
+      CONNECT_STATUS_STORAGE_TOPIC: "bigtable-cdc-status"
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.storage.StringConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_PLUGIN_PATH: "/data/connect-plugins"
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+    volumes:
+      - ./pubsub/connect-plugins:/data/connect-plugins
+
+networks:
+  gcp-os:
+    name: gcp-os
+    driver: bridge
